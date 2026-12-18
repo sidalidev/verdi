@@ -30,6 +30,8 @@ final class Retuner {
     }
 
     private(set) var running = false
+    var scopes: (before: Scope, after: Scope)? { renderer.map { ($0.before, $0.after) } }
+    var sampleRate: Double { engine?.manualRenderingFormat.sampleRate ?? 48_000 }
     private(set) var outputName = ""
 
     private var tapID = AudioObjectID(kAudioObjectUnknown)
@@ -212,6 +214,9 @@ final class Retuner {
 final class Renderer {
     var render: AVAudioEngineManualRenderingBlock?
     var recorder: AVAudioFile?
+    /// What the apps played (before) and what Verdi plays (after), for the meter.
+    let before = Scope()
+    let after = Scope()
     var recordFormat: AVAudioFormat?
 
     private let capacity: Int
@@ -268,6 +273,8 @@ final class Renderer {
         var error: OSStatus = noErr
         let status = render(AVAudioFrameCount(frames), outList.unsafeMutablePointer, &error)
         guard status == .success else { Self.silence(output); return }
+
+        after.write(outLeft, outRight, frames)
 
         // Out to every output buffer, interleaved or not, any channel count (stereo repeats L/R).
         for buffer in output {
@@ -327,6 +334,7 @@ final class Renderer {
     }
 
     private func append(_ a: Float, _ b: Float) {
+        before.write(a, b)
         if count == capacity {
             // Full (the output stalled): drop the oldest frame rather than drift further behind.
             readIndex = (readIndex + 1) % capacity
@@ -344,5 +352,31 @@ final class Renderer {
 
     private static func silence(_ output: UnsafeMutableAudioBufferListPointer) {
         for buffer in output { if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) } }
+    }
+}
+
+/// The last few thousand samples of a signal, mono. Written by the audio thread, read by the
+/// meter on the main thread: a torn read only blurs one frame of the display.
+final class Scope {
+    static let size = 8192
+    private let samples = UnsafeMutablePointer<Float>.allocate(capacity: Scope.size)
+    private var index = 0
+
+    init() { samples.initialize(repeating: 0, count: Scope.size) }
+    deinit { samples.deallocate() }
+
+    func write(_ l: Float, _ r: Float) {
+        samples[index] = (l + r) * 0.5
+        index = (index + 1) & (Scope.size - 1)
+    }
+
+    func write(_ l: UnsafePointer<Float>, _ r: UnsafePointer<Float>, _ frames: Int) {
+        for f in 0..<frames { write(l[f], r[f]) }
+    }
+
+    /// Oldest first.
+    func snapshot(into out: inout [Float]) {
+        let start = index
+        for i in 0..<Scope.size { out[i] = samples[(start + i) & (Scope.size - 1)] }
     }
 }

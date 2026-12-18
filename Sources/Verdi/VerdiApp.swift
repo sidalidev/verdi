@@ -30,6 +30,15 @@ final class Model {
     private(set) var problem: String?
     var launchAtLogin = SMAppService.mainApp.status == .enabled
 
+    // The meter, refreshed only while the menu is open.
+    private(set) var bars = [Float](repeating: 0, count: Analyzer.bands)
+    private(set) var pitchBefore: Double?
+    private(set) var pitchAfter: Double?
+    @ObservationIgnored private var meterTimer: Timer?
+    @ObservationIgnored private let analyzerBefore = Analyzer()
+    @ObservationIgnored private let analyzerAfter = Analyzer()
+    @ObservationIgnored private var pitchTick = 0
+
     @ObservationIgnored private let retuner = Retuner()
     @ObservationIgnored private let onKey = "on"
 
@@ -54,6 +63,33 @@ final class Model {
             problem = "Could not change the login item: \(error.localizedDescription)"
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    func meter(_ visible: Bool) {
+        meterTimer?.invalidate()
+        meterTimer = nil
+        guard visible else { return }
+        meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in
+            MainActor.assumeIsolated { Model.shared.readMeter() }
+        }
+    }
+
+    private func readMeter() {
+        guard on, let scopes = retuner.scopes else {
+            bars = bars.map { $0 * 0.8 }
+            pitchBefore = nil; pitchAfter = nil
+            return
+        }
+        let after = analyzerAfter.read(scopes.after, sampleRate: retuner.sampleRate)
+        // Bars fall smoothly, rise at once.
+        bars = zip(bars, after.bars).map { max($1, $0 * 0.85) }
+        // The pitch readout changes a few times a second, to stay readable.
+        pitchTick += 1
+        if pitchTick % 6 == 0 {
+            let before = analyzerBefore.read(scopes.before, sampleRate: retuner.sampleRate)
+            pitchBefore = before.pitch
+            pitchAfter = after.pitch
+        }
     }
 
     private func start(recordingTo url: URL? = nil) {
@@ -89,6 +125,11 @@ final class Model {
         start(recordingTo: url)
         print(on ? "Retuning to \(outputName) for \(seconds) s" : "Failed: \(problem ?? "?")")
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            if let scopes = self.retuner.scopes {
+                let b = self.analyzerBefore.read(scopes.before, sampleRate: self.retuner.sampleRate)
+                let a = self.analyzerAfter.read(scopes.after, sampleRate: self.retuner.sampleRate)
+                print("Meter: apps play \(MenuView.hz(b.pitch)), you hear \(MenuView.hz(a.pitch)), loudest bar \(a.bars.max() ?? 0)")
+            }
             self.retuner.stop()
             exit(self.problem == nil ? 0 : 1)
         }
@@ -139,6 +180,20 @@ struct MenuView: View {
                     .foregroundStyle(.secondary)
             }
 
+            if model.on {
+                MeterView(bars: model.bars)
+                    .frame(height: 64)
+                HStack(spacing: 6) {
+                    Text("Apps play")
+                    Text(Self.hz(model.pitchBefore)).monospacedDigit().foregroundStyle(.primary)
+                    Image(systemName: "arrow.right")
+                    Text("you hear")
+                    Text(Self.hz(model.pitchAfter)).monospacedDigit().foregroundStyle(Color.accent).fontWeight(.semibold)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            }
+
             Divider()
 
             Toggle("Open at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
@@ -156,7 +211,33 @@ struct MenuView: View {
             }
         }
         .padding(16)
-        .frame(width: 280)
+        .frame(width: 300)
+        .onAppear { model.meter(true) }
+        .onDisappear { model.meter(false) }
+    }
+
+    static func hz(_ value: Double?) -> String {
+        guard let value else { return "--" }
+        return String(format: "%.1f Hz", value)
+    }
+}
+
+/// Bars that move with the sound coming out of the Mac.
+struct MeterView: View {
+    let bars: [Float]
+
+    var body: some View {
+        Canvas { context, size in
+            let gap: CGFloat = 3
+            let width = (size.width - gap * CGFloat(bars.count - 1)) / CGFloat(bars.count)
+            for (i, value) in bars.enumerated() {
+                let h = max(3, size.height * CGFloat(value))
+                let rect = CGRect(x: CGFloat(i) * (width + gap), y: size.height - h, width: width, height: h)
+                context.fill(Path(roundedRect: rect, cornerRadius: min(width / 2, 3)),
+                             with: .color(Color.accent.opacity(0.35 + 0.65 * Double(value))))
+            }
+        }
+        .accessibilityLabel("Sound level")
     }
 }
 
