@@ -158,7 +158,7 @@ struct MenuView: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Verdi").font(.system(size: 15, weight: .semibold))
-                    Text(model.on ? "Your Mac plays in 432 Hz" : "Standard tuning, 440 Hz")
+                    Text(model.on ? "Playing in 432 Hz" : "Off, standard 440 Hz")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
