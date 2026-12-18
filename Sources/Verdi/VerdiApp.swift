@@ -59,7 +59,14 @@ final class Model {
 
     func setOn(_ value: Bool) {
         UserDefaults.standard.set(value, forKey: onKey)
-        if value { start() } else { retuner.stop(); on = false; problem = nil }
+        if value {
+            start()
+        } else {
+            on = false
+            problem = nil
+            let retuner = self.retuner
+            audio.async { retuner.stop() }
+        }
     }
 
     func setLaunchAtLogin(_ value: Bool) {
@@ -98,14 +105,37 @@ final class Model {
         }
     }
 
-    private func start(recordingTo url: URL? = nil) {
+    /// Core Audio calls can wait on macOS (the permission prompt, a device waking up): they run
+    /// on their own queue so the menu bar icon is never held up.
+    @ObservationIgnored private let audio = DispatchQueue(label: "dev.sidali.verdi.control")
+
+    private func start() {
+        on = true
+        problem = nil
+        let retuner = self.retuner
+        audio.async {
+            var failure: String?
+            do { try retuner.start() } catch { failure = error.localizedDescription }
+            let name = retuner.outputName
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    let model = Model.shared
+                    guard UserDefaults.standard.bool(forKey: model.onKey) else { return }
+                    model.on = failure == nil
+                    model.problem = failure
+                    model.outputName = name
+                }
+            }
+        }
+    }
+
+    /// The self-test runs in the foreground, it has nothing else to do.
+    private func startNow(recordingTo url: URL) {
         do {
             try retuner.start(recordingTo: url)
             on = true
-            problem = nil
             outputName = retuner.outputName
         } catch {
-            on = false
             problem = error.localizedDescription
         }
     }
@@ -128,7 +158,7 @@ final class Model {
 
     /// `Verdi --record out.caf --seconds 5`: retune for a few seconds, keep the result, quit.
     private func selfTest(seconds: Double, url: URL) {
-        start(recordingTo: url)
+        startNow(recordingTo: url)
         print(on ? "Retuning to \(outputName) for \(seconds) s" : "Failed: \(problem ?? "?")")
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
             if let scopes = self.retuner.scopes {
