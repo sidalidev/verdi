@@ -5,7 +5,13 @@ let package = Package(
     name: "Verdi",
     platforms: [.macOS("14.4")],
     targets: [
-        .executableTarget(name: "Verdi"),
+        .target(name: "VerdiCore"),
+        .executableTarget(name: "Verdi", dependencies: ["VerdiCore"]),
+        .testTarget(
+            name: "VerdiCoreTests",
+            dependencies: ["VerdiCore"],
+            resources: [.copy("Fixtures")]
+        ),
     ],
     swiftLanguageModes: [.v5]
 )

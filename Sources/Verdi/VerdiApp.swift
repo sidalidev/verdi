@@ -3,6 +3,7 @@ import CoreAudio
 import Observation
 import ServiceManagement
 import SwiftUI
+import VerdiCore
 
 @main
 struct VerdiApp: App {
@@ -23,11 +24,13 @@ struct VerdiApp: App {
 final class Model {
     static let shared = Model()
 
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+    nonisolated static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
 
     private(set) var on = false
     private(set) var outputName = ""
     private(set) var problem: String?
+    /// A short message from the updater, shown in the menu until the next one.
+    var notice: String?
     var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     // The meter, refreshed only while the menu is open.
@@ -43,7 +46,10 @@ final class Model {
     @ObservationIgnored private let onKey = "on"
 
     private init() {
+        if let code = CLI.run(CommandLine.arguments) { exit(code) }
+        if let path = Self.argument("--panel-image") { renderPanel(to: path) }
         watchOutput()
+        Updater.shared.start()
         if let seconds = Self.argument("--seconds").flatMap(Double.init), let path = Self.argument("--record") {
             selfTest(seconds: seconds, url: URL(fileURLWithPath: path))
         } else if UserDefaults.standard.object(forKey: onKey) == nil || UserDefaults.standard.bool(forKey: onKey) {
@@ -135,6 +141,25 @@ final class Model {
         }
     }
 
+    /// `Verdi --panel-image out.png`: the menu as it looks while music plays, for the README.
+    private func renderPanel(to path: String) {
+        on = true
+        outputName = "AirPods Pro"
+        pitchBefore = 440.0
+        pitchAfter = 432.0
+        bars = (0..<Analyzer.bands).map { i in
+            let x = Float(i) / Float(Analyzer.bands)
+            return max(0.08, min(1, 0.95 - x * 0.8 + 0.12 * sin(Float(i) * 1.7)))
+        }
+        let view = MenuView(model: self).background(Color(nsColor: .windowBackgroundColor))
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { exit(1) }
+        try? png.write(to: URL(fileURLWithPath: path))
+        exit(0)
+    }
+
     private static func argument(_ name: String) -> String? {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
@@ -199,6 +224,27 @@ struct MenuView: View {
             Toggle("Open at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
                 .toggleStyle(.checkbox)
                 .font(.system(size: 13))
+
+            switch Updater.shared.state {
+            case .ready(let v):
+                Button("Restart to use Verdi \(v)") { Updater.shared.restart() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.accent)
+            case .checking, .downloading:
+                Text("Checking for updates…").font(.system(size: 12)).foregroundStyle(.secondary)
+            case .idle:
+                if let notice = model.notice {
+                    Text(notice).font(.system(size: 12)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            HStack {
+                Button("Check for updates") { Updater.shared.check(manual: true) }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 12))
+                Spacer()
+            }
 
             HStack {
                 Text("Version \(Model.version)")
